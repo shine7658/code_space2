@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>優質教育頻道選集</title>
+<link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+</head>
+<body>
+<div class="book is-cover" id="book">
+  <div class="stage" id="stage">
+    <div class="page pgL" id="pageL"></div>
+    <div class="page pgR" id="page"></div>
+  </div>
+  <div class="nav">
+    <button id="prev">‹ 上一頁</button>
+    <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;justify-content:center;">
+      <span id="pos"></span>
+      <button id="toc">目錄</button>
+      <button id="theme-btn" title="切換日夜間閱讀主題">🌙</button>
+      <button id="sound-btn" title="切換翻頁紙張音效">🔊</button>
+    </div>
+    <button id="next">下一頁 ›</button>
+  </div>
+  <div class="prog"><i id="bar"></i></div>
+</div>
+<script src="{{ url_for('static', filename='app.js') }}"></script>
+</body>
+</html>
