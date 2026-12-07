@@ -322,6 +322,7 @@ def add_comment(cid):
     return jsonify({"message": "留言成功"}), 201
 
 
+init_db()  # 放在這裡，讓 gunicorn 啟動時也能自動初始化資料庫
+
 if __name__ == "__main__":
-    init_db()
     app.run(debug=True, port=5000)
