@@ -1,4 +1,5 @@
 import html
+from html.parser import HTMLParser
 import json
 import os
 import re
@@ -118,32 +119,57 @@ def admin_auth():
     return jsonify({"error": "管理員密碼錯誤"}), 401
 
 
+class MetaParser(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.in_title = False
+        self.title_parts = []
+        self.desc = ""
+
+    def handle_starttag(self, tag, attrs):
+        t = tag.lower()
+        if t == "title":
+            self.in_title = True
+        elif t == "meta" and not self.desc:
+            attr_dict = {k.lower(): (v or "") for k, v in attrs}
+            name = (attr_dict.get("name") or attr_dict.get("property") or "").lower()
+            if name in ("og:description", "description"):
+                self.desc = attr_dict.get("content", "").strip()
+
+    def handle_endtag(self, tag):
+        if tag.lower() == "title":
+            self.in_title = False
+
+    def handle_data(self, data):
+        if self.in_title:
+            self.title_parts.append(data)
+
+
 @app.route("/api/fetch-meta", methods=["POST"])
 def fetch_meta():
-    data = request.get_json(silent=True) or {}
-    raw_url = normalize_url(data.get("url", ""))
-    if raw_url == "#":
-        return jsonify({"error": "請先輸入有效網址"}), 400
-
-    # 將網址中的中文字或特殊符號正確編碼，避免 urllib 噴 500 錯誤
-    parts = urllib.parse.urlsplit(raw_url)
-    safe_url = urllib.parse.urlunsplit((
-        parts.scheme,
-        parts.netloc,
-        urllib.parse.quote(parts.path, safe="/:@!$&'()*+,;=-._~"),
-        urllib.parse.quote(parts.query, safe="=&?/:@!$'()*+,;-._~%"),
-        "",
-    ))
-
-    low = safe_url.lower()
-    headers = {
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
-        "Accept-Language": "zh-TW,zh;q=0.9,en;q=0.8",
-    }
-
     try:
-        # 1. 針對 YouTube 影片/短片連結優先走官方 oEmbed（Render 雲端 IP 不會被擋）
-        if ("youtube.com/watch" in low or "youtu.be/" in low or "youtube.com/shorts/" in low):
+        data = request.get_json(silent=True) or {}
+        raw_url = normalize_url(data.get("url", ""))
+        if raw_url == "#":
+            return jsonify({"error": "請先輸入有效網址"}), 400
+
+        parts = urllib.parse.urlsplit(raw_url)
+        safe_url = urllib.parse.urlunsplit((
+            parts.scheme,
+            parts.netloc,
+            urllib.parse.quote(parts.path, safe="/:@!$&'()*+,;=-._~"),
+            urllib.parse.quote(parts.query, safe="=&?/:@!$'()*+,;-._~%"),
+            "",
+        ))
+
+        low = safe_url.lower()
+        headers = {
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+            "Accept-Language": "zh-TW,zh;q=0.9,en;q=0.8",
+        }
+
+        # 1. YouTube 影片/短片走官方 oEmbed
+        if "youtube.com/watch" in low or "youtu.be/" in low or "youtube.com/shorts/" in low:
             oembed_api = "https://www.youtube.com/oembed?format=json&url=" + urllib.parse.quote(safe_url, safe="")
             req = urllib.request.Request(oembed_api, headers=headers)
             with urllib.request.urlopen(req, timeout=6) as resp:
@@ -156,20 +182,25 @@ def fetch_meta():
                 "platform": "YouTube",
             })
 
-        # 2. 一般網頁與頻道主頁爬蟲
+        # 2. YouTube 頻道主頁（/@handle）直接解析名稱
+        if "youtube.com/@" in low:
+            handle = urllib.parse.unquote(parts.path.split("/@")[-1].split("/")[0])
+            return jsonify({
+                "name": handle[:80],
+                "intro": f"YouTube 教育頻道 @{handle} 的精選學習內容。",
+                "platform": "YouTube",
+            })
+
+        # 3. 一般網頁使用 HTMLParser 線性解析（徹底避免 Regex 卡死）
         req = urllib.request.Request(safe_url, headers=headers)
         with urllib.request.urlopen(req, timeout=6) as resp:
-            raw = resp.read(160000).decode("utf-8", errors="ignore")
+            raw = resp.read(120000).decode("utf-8", errors="ignore")
 
-        title_m = re.search(r"<title[^>]*>(.*?)</title>", raw, re.I | re.S)
-        title = html.unescape(re.sub(r"\s+", " ", title_m.group(1)).strip()) if title_m else ""
+        parser = MetaParser()
+        parser.feed(raw)
+        title = html.unescape(re.sub(r"\s+", " ", "".join(parser.title_parts)).strip())
         title = re.sub(r"\s*[-–|]\s*(YouTube|哔哩哔哩.*|Bilibili.*)$", "", title, flags=re.I)
-
-        desc_m = (
-            re.search(r'<meta[^>]+(?:name|property)=["\'](?:og:description|description)["\'][^>]+content=["\'](.*?)["\']', raw, re.I | re.S)
-            or re.search(r'<meta[^>]+content=["\'](.*?)["\'][^>]+(?:name|property)=["\'](?:og:description|description)["\']', raw, re.I | re.S)
-        )
-        desc = html.unescape(re.sub(r"\s+", " ", desc_m.group(1)).strip()) if desc_m else ""
+        desc = html.unescape(re.sub(r"\s+", " ", parser.desc).strip())
 
         platform = ""
         if "youtube.com" in low or "youtu.be" in low:
@@ -186,7 +217,7 @@ def fetch_meta():
 
         return jsonify({"name": title[:80], "intro": desc[:220], "platform": platform})
     except Exception as e:
-        return jsonify({"error": f"無法自動擷取（網站限制或連線逾時），請手動填寫"}), 422
+        return jsonify({"error": f"擷取失敗（{type(e).__name__}），請手動填寫"}), 422
 
 
 @app.route("/api/channels", methods=["GET"])
