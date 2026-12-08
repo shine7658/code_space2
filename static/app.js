@@ -341,7 +341,9 @@ function bind(el, p) {
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ url: urlVal })
         });
-        const meta = await res.json();
+        const text = await res.text();
+        let meta = {};
+        try { meta = JSON.parse(text); } catch (_) { meta = { error: "伺服器回應異常，請手動填寫" }; }
         if (res.ok) {
           if (meta.name && !addForm.name.value) addForm.name.value = meta.name;
           if (meta.platform && !addForm.platform.value) addForm.platform.value = meta.platform;

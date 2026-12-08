@@ -3,6 +3,7 @@ import json
 import os
 import re
 import sqlite3
+import urllib.parse
 import urllib.request
 from datetime import datetime
 from flask import Flask, jsonify, render_template, request, session
@@ -120,17 +121,43 @@ def admin_auth():
 @app.route("/api/fetch-meta", methods=["POST"])
 def fetch_meta():
     data = request.get_json(silent=True) or {}
-    url = normalize_url(data.get("url", ""))
-    if url == "#":
+    raw_url = normalize_url(data.get("url", ""))
+    if raw_url == "#":
         return jsonify({"error": "請先輸入有效網址"}), 400
+
+    # 將網址中的中文字或特殊符號正確編碼，避免 urllib 噴 500 錯誤
+    parts = urllib.parse.urlsplit(raw_url)
+    safe_url = urllib.parse.urlunsplit((
+        parts.scheme,
+        parts.netloc,
+        urllib.parse.quote(parts.path, safe="/:@!$&'()*+,;=-._~"),
+        urllib.parse.quote(parts.query, safe="=&?/:@!$'()*+,;-._~%"),
+        "",
+    ))
+
+    low = safe_url.lower()
+    headers = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+        "Accept-Language": "zh-TW,zh;q=0.9,en;q=0.8",
+    }
+
     try:
-        req = urllib.request.Request(
-            url,
-            headers={
-                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
-                "Accept-Language": "zh-TW,zh;q=0.9,en;q=0.8",
-            },
-        )
+        # 1. 針對 YouTube 影片/短片連結優先走官方 oEmbed（Render 雲端 IP 不會被擋）
+        if ("youtube.com/watch" in low or "youtu.be/" in low or "youtube.com/shorts/" in low):
+            oembed_api = "https://www.youtube.com/oembed?format=json&url=" + urllib.parse.quote(safe_url, safe="")
+            req = urllib.request.Request(oembed_api, headers=headers)
+            with urllib.request.urlopen(req, timeout=6) as resp:
+                info = json.loads(resp.read().decode("utf-8", errors="ignore"))
+            author = info.get("author_name", "").strip()
+            title = info.get("title", "").strip()
+            return jsonify({
+                "name": (author or title)[:80],
+                "intro": f"YouTube 頻道「{author}」精選內容：{title}"[:220] if author and title else title[:220],
+                "platform": "YouTube",
+            })
+
+        # 2. 一般網頁與頻道主頁爬蟲
+        req = urllib.request.Request(safe_url, headers=headers)
         with urllib.request.urlopen(req, timeout=6) as resp:
             raw = resp.read(160000).decode("utf-8", errors="ignore")
 
@@ -145,7 +172,6 @@ def fetch_meta():
         desc = html.unescape(re.sub(r"\s+", " ", desc_m.group(1)).strip()) if desc_m else ""
 
         platform = ""
-        low = url.lower()
         if "youtube.com" in low or "youtu.be" in low:
             platform = "YouTube"
         elif "bilibili.com" in low:
@@ -155,9 +181,12 @@ def fetch_meta():
         elif "khanacademy.org" in low:
             platform = "Khan Academy"
 
+        if not title and not desc:
+            return jsonify({"error": "目標網站阻擋雲端讀取，請手動填寫名稱與簡介"}), 422
+
         return jsonify({"name": title[:80], "intro": desc[:220], "platform": platform})
-    except Exception:
-        return jsonify({"error": "無法自動擷取該網址資訊，請手動填寫"}), 422
+    except Exception as e:
+        return jsonify({"error": f"無法自動擷取（網站限制或連線逾時），請手動填寫"}), 422
 
 
 @app.route("/api/channels", methods=["GET"])
